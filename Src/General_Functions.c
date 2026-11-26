@@ -235,6 +235,7 @@ void FPGA_process_frame(const uint8_t *frame)
 		case FPGA_GET_SWT_SAMPLE_SKIP:
 		{
 
+
             UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_SAMPLE_SKIP;
             UART_FPGA_OBC_Tx_Buffer[1] = frame[3];
             UART_FPGA_OBC_Tx_Buffer[2] = frame[4];
@@ -475,7 +476,7 @@ void Handle_incoming_TC() {
 		uint8_t* data = decoded_msg + SPP_HEADER_LEN + PUS_TC_HEADER_LEN_WO_SPARE;
 		uint8_t data_size = SPP_header.packet_data_length - PUS_TC_HEADER_LEN_WO_SPARE - 1;
 
-		uint8_t result = NO_ERROR;
+		uint16_t result = NO_ERROR;
 
 		if (PUS_TC_header.service_type_id == HOUSEKEEPING_SERVICE_ID) {
 			result = PUS_3_handle_HK_TC(&SPP_header, &PUS_TC_header, data, data_size);

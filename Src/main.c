@@ -35,6 +35,7 @@
 #include "PUS_8_service.h"
 #include "PUS_17_service.h"
 #include "Device_State.h"
+#include "Sweep_Science.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -74,6 +75,7 @@ osThreadId PUS_8_TaskHandle;
 osThreadId UART_OBC_OUTHandle;
 osThreadId UART_FPGA_INHandle;
 osThreadId FPGA_DispatcherHandle;
+osThreadId Sweep_Science_TaskHandle;
 osThreadId Watchdog_TaskHandle;
 /* USER CODE BEGIN PV */
 
@@ -81,10 +83,6 @@ osThreadId Watchdog_TaskHandle;
 #define UNIT_ID_EMUCONTROL 0x1B
 #define UNIT_ID_EMUSCIENCE 0x1C
 #define UNIT_ID_SMILE 0x1D
-
-#define SWEEP_MODE_MEASUREMENT_BYTE_SIZE 8 // size in bytes of a measurement stored inside the FIFO
-#define SWEEP_MODE_ROWS_TO_READ 64 // nr of rows that have to be read when the AFULL interrupt is generated
-#define SWEEP_MODE_DATA_SIZE_TO_READ SWEEP_MODE_ROWS_TO_READ * SWEEP_MODE_MEASUREMENT_BYTE_SIZE * sizeof(uint8_t)
 
 #define UART_MAX_RETRIES 3
 
@@ -96,6 +94,7 @@ extern QueueHandle_t UART_OBC_Out_Queue;
 extern QueueHandle_t PUS_3_Queue;
 extern QueueHandle_t PUS_8_Queue;
 extern QueueHandle_t FPGA_IN_Queue;
+extern QueueHandle_t Science_Ready_Queue;
 
 extern volatile uint8_t uart_tx_OBC_done;
 extern volatile uint8_t uart_tx_FPGA_done;
@@ -110,10 +109,7 @@ extern volatile uint8_t UART_TxBuffer[MAX_COBS_FRAME_LEN];
 
 DeviceState Current_Global_Device_State = NORMAL_MODE;
 
-volatile uint8_t Sweep_Bias_Mode_Data[3072]; 
 
-volatile uint16_t Sweep_Bias_Data_counter = 0;
-volatile uint16_t Old_Sweep_Bias_Data_counter = 0;
 
 /* USER CODE END PV */
 
@@ -175,7 +171,7 @@ int main(void)
   UART_OBC_Out_Queue = xQueueCreate(1, sizeof(UART_OUT_OBC_msg));
   PUS_3_Queue = xQueueCreate(1, sizeof(PUS_3_msg));
   PUS_8_Queue = xQueueCreate(1, sizeof(PUS_8_msg));
-
+  Science_Ready_Queue = xQueueCreate(SCIENCE_DMA_BLOCK_COUNT, sizeof(uint8_t));
 
   Current_Global_Device_State = NORMAL_MODE;
   /* USER CODE END Init */
@@ -245,6 +241,10 @@ int main(void)
   /* definition and creation of FPGA_Dispatcher */
   osThreadDef(FPGA_Dispatcher, handle_FPGA_Dispatcher, osPriorityAboveNormal, 0, 512);
   FPGA_DispatcherHandle = osThreadCreate(osThread(FPGA_Dispatcher), NULL);
+
+  /* definition and creation of Sweep_Science */
+  osThreadDef(Sweep_Science_Task, handle_Sweep_Science, osPriorityAboveNormal, 0, 512);
+  Sweep_Science_TaskHandle = osThreadCreate(osThread(Sweep_Science_Task), NULL);
 
   /* definition and creation of Watchdog_Task */
   osThreadDef(Watchdog_Task, handle_Watchdog, osPriorityLow, 0, 128);
@@ -640,45 +640,161 @@ static void MX_GPIO_Init(void)
 
 /* USER CODE BEGIN 4 */
 
+// void HAL_SRAM_DMA_XferCpltCallback(DMA_HandleTypeDef *hdma)
+// {
+//     Sweep_Bias_Data_counter += SWEEP_MODE_DATA_SIZE_TO_READ;
+//     if (__HAL_GPIO_EXTI_GET_IT(FPGA_BUF_INT_Pin) != RESET)
+//     {
+//     	// VERY IMPORTANT TO CLEAR THE INTERRUPTS
+//     	__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+//     	NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
+//     }
+
+//     HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+
+// }
+
+
 void HAL_SRAM_DMA_XferCpltCallback(DMA_HandleTypeDef *hdma)
 {
-    Sweep_Bias_Data_counter += SWEEP_MODE_DATA_SIZE_TO_READ;
-    if (__HAL_GPIO_EXTI_GET_IT(FPGA_BUF_INT_Pin) != RESET)
-    {
-    	// VERY IMPORTANT TO CLEAR THE INTERRUPTS
-    	__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
-    	NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
-    }
+  BaseType_t higher_priority_task_woken = pdFALSE;
+  uint8_t block_index = Sweep_Science_Current_DMA_Block;
 
-    HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+  if (hdma != hsram1.hdma)
+  {
+    return;
+  }
+
+  Sweep_Science_DMA_In_Progress = 0U;
+  Sweep_Science_Current_DMA_Block = SCIENCE_INVALID_BLOCK;
+
+  if (block_index >= SCIENCE_DMA_BLOCK_COUNT)
+  {
+    Sweep_Science_Acquisition_Active = 0U;
+    HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+    __HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+    NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
+    return;
+  }
+
+  Sweep_Science_Block_State[block_index] = SCIENCE_BLOCK_READY;
+
+  if (xQueueSendFromISR(Science_Ready_Queue, &block_index, &higher_priority_task_woken) != pdPASS)
+  {
+    Sweep_Science_Block_State[block_index] = SCIENCE_BLOCK_FREE;
+    Sweep_Science_Acquisition_Active = 0U;
+    Sweep_Science_Overflow = 1U;
+
+    HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+    __HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+    NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
+
+    return;
+  }
+
+  if (Sweep_Science_Acquisition_Active != 0U)
+  {
+    HAL_NVIC_EnableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+  }
+
+}
+
+void HAL_SRAM_DMA_XferErrorCallback(DMA_HandleTypeDef *hdma)
+{
+  uint8_t block_index = Sweep_Science_Current_DMA_Block;
+
+  if (hdma != hsram1.hdma)
+  {
+    return;
+  }
+
+  if (block_index < SCIENCE_DMA_BLOCK_COUNT)
+  {
+    Sweep_Science_Block_State[block_index] = SCIENCE_BLOCK_FREE;
+  }
+
+  Sweep_Science_Current_DMA_Block = SCIENCE_INVALID_BLOCK;
+  Sweep_Science_DMA_In_Progress = 0U;
+  Sweep_Science_Acquisition_Active = 0U;
+
+  HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+  __HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+  NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
 
 }
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-	if (GPIO_Pin == FPGA_BUF_INT_Pin && (Old_Sweep_Bias_Data_counter != Sweep_Bias_Data_counter))  // Adjust to your pin
-	{
-		Old_Sweep_Bias_Data_counter = Sweep_Bias_Data_counter;
-		HAL_GPIO_TogglePin(GPIOB, LED4_Pin | LED3_Pin);
-		if(Sweep_Bias_Data_counter <= sizeof(Sweep_Bias_Mode_Data) - SWEEP_MODE_DATA_SIZE_TO_READ)
-		{
-			HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
-			HAL_SRAM_Read_DMA(&hsram1,
-					(uint32_t *)0x60000000,
-					(uint32_t *)(Sweep_Bias_Mode_Data + Sweep_Bias_Data_counter),
-					SWEEP_MODE_DATA_SIZE_TO_READ);
+  uint8_t block_index;
 
-		}
-		else
-		{
-			HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
+  if (GPIO_Pin != FPGA_BUF_INT_Pin)
+  {
+    return;
+  }
 
-			// VERY IMPORTANT TO CLEAR THE INTERRUPTS
-			__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
-			NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
-		}
-	}
+  if (Sweep_Science_Acquisition_Active == 0U || Sweep_Science_DMA_In_Progress != 0U)
+  {
+    HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+    return;
+  }
+
+  block_index = Sweep_Science_Get_Next_Free_Block();
+
+  if (block_index == SCIENCE_INVALID_BLOCK)
+  {
+    Sweep_Science_Acquisition_Active = 0U;
+    Sweep_Science_Overflow = 1U;
+
+    HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+    __HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+    NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
+
+    return;
+  }
+
+  Sweep_Science_Block_State[block_index] = SCIENCE_BLOCK_FILLING;
+  Sweep_Science_Current_DMA_Block = block_index;
+  Sweep_Science_DMA_In_Progress = 1U;
+
+  HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+
+  if (HAL_SRAM_Read_DMA(&hsram1, (uint32_t *)0x60000000U, (uint32_t *)Sweep_Science_DMA_Buffer[block_index], SCIENCE_DMA_BLOCK_BYTES) != HAL_OK)
+  {
+    Sweep_Science_Block_State[block_index] = SCIENCE_BLOCK_FREE;
+    Sweep_Science_Current_DMA_Block = SCIENCE_INVALID_BLOCK;
+    Sweep_Science_DMA_In_Progress = 0U;
+    Sweep_Science_Acquisition_Active = 0U;
+
+    __HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+    NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
+  }
 }
+
+// void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+// {
+// 	if (GPIO_Pin == FPGA_BUF_INT_Pin && (Old_Sweep_Bias_Data_counter != Sweep_Bias_Data_counter))  // Adjust to your pin
+// 	{
+// 		Old_Sweep_Bias_Data_counter = Sweep_Bias_Data_counter;
+// 		HAL_GPIO_TogglePin(GPIOB, LED4_Pin | LED3_Pin);
+// 		if(Sweep_Bias_Data_counter <= sizeof(Sweep_Bias_Mode_Data) - SWEEP_MODE_DATA_SIZE_TO_READ)
+// 		{
+// 			HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
+// 			HAL_SRAM_Read_DMA(&hsram1,
+// 					(uint32_t *)0x60000000,
+// 					(uint32_t *)(Sweep_Bias_Mode_Data + Sweep_Bias_Data_counter),
+// 					SWEEP_MODE_DATA_SIZE_TO_READ);
+
+// 		}
+// 		else
+// 		{
+// 			HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
+
+// 			// VERY IMPORTANT TO CLEAR THE INTERRUPTS
+// 			__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+// 			NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
+// 		}
+// 	}
+// }
 
 void Clear_UART_Errors(UART_HandleTypeDef *huart)
 {

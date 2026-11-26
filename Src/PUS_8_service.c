@@ -13,6 +13,33 @@
 #include "PUS_1_service.h"
 #include "PUS_8_service.h"
 #include "FRAM.h"
+#include "Sweep_Science.h"
+
+
+static uint16_t read_be16(const uint8_t *p)
+{
+    return ((uint16_t)p[0] << 8) | p[1];
+}
+
+static uint32_t read_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void write_be16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void write_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
 
 #define FPGA_MSG_PREAMBLE_0     0xB5
 #define FPGA_MSG_PREAMBLE_1     0x43
@@ -36,9 +63,6 @@ extern osThreadId PUS_3_TaskHandle;
 extern osThreadId Watchdog_TaskHandle;
 extern osThreadId UART_FPGA_INHandle;
 
-extern volatile uint8_t Sweep_Bias_Mode_Data[3072];
-extern volatile uint16_t Sweep_Bias_Data_counter;
-extern volatile uint16_t Old_Sweep_Bias_Data_counter;
 
 // This queue is used to receive info from the UART handler task
 QueueHandle_t PUS_8_Queue;
@@ -98,13 +122,13 @@ TM_Err_Codes PUS_8_unpack_msg(PUS_8_msg *pus8_msg_received, PUS_8_msg_unpacked* 
 			case SW_VOL_LVL_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->sw_voltage_level))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->sw_voltage_level, data_interator, sizeof(pus8_msg_unpacked->sw_voltage_level));
+				pus8_msg_unpacked->sw_voltage_level = read_be16(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->sw_voltage_level);
 				break;
 			case CB_VOL_LVL_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->cb_voltage_level))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->cb_voltage_level, data_interator, sizeof(pus8_msg_unpacked->cb_voltage_level));
+				pus8_msg_unpacked->cb_voltage_level = read_be32(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->cb_voltage_level);
 				break;
 			case N_STEPS_ARG_ID:
@@ -115,37 +139,37 @@ TM_Err_Codes PUS_8_unpack_msg(PUS_8_msg *pus8_msg_received, PUS_8_msg_unpacked* 
 			case N_SKIP_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->N_skip))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->N_skip, data_interator, sizeof(pus8_msg_unpacked->N_skip));
+				pus8_msg_unpacked->N_skip = read_be32(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->N_skip);
 				break;
 			case N_F_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->N_f))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->N_f, data_interator, sizeof(pus8_msg_unpacked->N_f));
+				pus8_msg_unpacked->N_f = read_be32(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->N_f);
 				break;
 			case N_POINTS_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->N_points))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->N_points, data_interator, sizeof(pus8_msg_unpacked->N_points));
+				pus8_msg_unpacked->N_points = read_be32(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->N_points);
 				break;
 			case N_SAMPLES_PER_STEP_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->N_samples_per_step))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->N_samples_per_step, data_interator, sizeof(pus8_msg_unpacked->N_samples_per_step));
+				pus8_msg_unpacked->N_samples_per_step = read_be32(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->N_samples_per_step);
 				break;
 			case SW_N_SWEEPS_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->SW_n_sweeps))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->SW_n_sweeps, data_interator, sizeof(pus8_msg_unpacked->SW_n_sweeps));
+				pus8_msg_unpacked->SW_n_sweeps = read_be16(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->SW_n_sweeps);
 				break;
 			case SW_PERIOD_ARG_ID:
 				if ((data_end - data_interator) < sizeof(pus8_msg_unpacked->SW_period))
 					return INVALID_PLENGTH;
-				memcpy((uint8_t*)&pus8_msg_unpacked->SW_period, data_interator, sizeof(pus8_msg_unpacked->SW_period));
+				pus8_msg_unpacked->SW_period = read_be16(data_interator);
 				data_interator += sizeof(pus8_msg_unpacked->SW_period);
 				break;
 			case MACRO_SUBOP_ARG_ID:			// MacroSweep 
@@ -228,8 +252,8 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 				msg[msg_cnt++] = FPGA_SET_SWT_VOL_LVL;
 				msg[msg_cnt++] = pus8_msg_unpacked->FPGA_Probe_ID;
 				msg[msg_cnt++] = pus8_msg_unpacked->step_ID;
-				msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->sw_voltage_level))[0]; // MSB
-				msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->sw_voltage_level))[1]; // LSB 
+				write_be16(&msg[msg_cnt], pus8_msg_unpacked->sw_voltage_level);
+				msg_cnt += sizeof(pus8_msg_unpacked->sw_voltage_level);
 
 				msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
@@ -257,10 +281,9 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 				msg.PUS_HEADER_PRESENT	= 0;
 				
 				msg.TM_data[0] = FPGA_GET_SWT_VOL_LVL;
-				msg.TM_data[1] = pus8_msg_unpacked->FRAM_Table_ID+0xF;
+				msg.TM_data[1] = (uint8_t)(pus8_msg_unpacked->FRAM_Table_ID << 4);
 				msg.TM_data[2] = pus8_msg_unpacked->step_ID;
-				msg.TM_data[3] = (uint8_t)(step_voltage & 0xFF); // MSB
-				msg.TM_data[4] = (uint8_t)((step_voltage >> 8) & 0xFF); // LSB	
+				write_be16(&msg.TM_data[3], step_voltage);
 				msg.TM_data_len			= 5;
 
 				xQueueSend(UART_OBC_Out_Queue, &msg, portMAX_DELAY);
@@ -281,8 +304,7 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 				msg[msg_cnt++] = pus8_msg_unpacked->step_ID;
 				msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-				memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-				memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
+
 
 				UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_VOL_LVL;
 				UART_FPGA_OBC_Tx_Buffer[1] = pus8_msg_unpacked->FPGA_Probe_ID;
@@ -295,36 +317,48 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			}
 			break;
 		}
-
+		
 		case FPGA_SWT_ACTIVATE_SWEEP:
 		{
-//			Current_Global_Device_State = CB_MODE;
 			uint8_t msg[64] = {0};
 			uint8_t msg_cnt = 0;
+
+			if (Sweep_Science_Acquisition_Active != 0U || Sweep_Science_DMA_In_Progress != 0U)
+			{
+				return BAD_STATE;
+			}
+
+			HAL_NVIC_DisableIRQ(FPGA_BUF_INT_EXTI_IRQn);
+
+			if (Sweep_Science_Prepare_Acquisition() == 0U)
+			{
+				return BAD_STATE;
+			}
+
+			__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+			NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
+
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_0;
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_1;
 			msg[msg_cnt++] = FPGA_SWT_ACTIVATE_SWEEP;
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->SW_n_sweeps))[0]; //MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->SW_n_sweeps))[1]; //LSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->SW_period))[0];   //MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->SW_period))[1];   //LSB
+			write_be16(&msg[msg_cnt], pus8_msg_unpacked->SW_n_sweeps);
+			msg_cnt += sizeof(pus8_msg_unpacked->SW_n_sweeps);
+			write_be16(&msg[msg_cnt], pus8_msg_unpacked->SW_period);
+			msg_cnt += sizeof(pus8_msg_unpacked->SW_period);
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			Sweep_Bias_Data_counter = 0;
-			Old_Sweep_Bias_Data_counter = 1;
-
-			memset(Sweep_Bias_Mode_Data, 0, sizeof(Sweep_Bias_Mode_Data));
-
-			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
+			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100) != HAL_OK)
+			{
+				Sweep_Science_Acquisition_Active = 0U;
+				__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
+				NVIC_ClearPendingIRQ(FPGA_BUF_INT_EXTI_IRQn);
 				HAL_GPIO_WritePin(GPIOB, LED4_Pin|LED3_Pin, GPIO_PIN_SET);
 				return DEV_CPDU_EXEC_FAIL;
 			}
 
-			// VERY IMPORTANT TO CLEAR THE INTERRUPTS
-			__HAL_GPIO_EXTI_CLEAR_IT(FPGA_BUF_INT_Pin);
-			NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
+			Sweep_Science_Acquisition_Active = 1U;
 
-			HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
+			HAL_NVIC_EnableIRQ(FPGA_BUF_INT_EXTI_IRQn);
 
 			break;
 		}
@@ -341,8 +375,6 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_EN_CB_MODE;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
 
 			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_EN_CB_MODE;
 
@@ -384,11 +416,8 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_0;
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_1;
 			msg[msg_cnt++] = FPGA_SET_CB_VOL_LVL;
-			msg[msg_cnt++] = pus8_msg_unpacked->FPGA_Probe_ID;
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->cb_voltage_level))[0]; // MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->cb_voltage_level))[1];
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->cb_voltage_level))[2];
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->cb_voltage_level))[3]; // LSB
+			write_be32(&msg[msg_cnt], pus8_msg_unpacked->cb_voltage_level);
+			msg_cnt += sizeof(pus8_msg_unpacked->cb_voltage_level);
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
 			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
@@ -409,8 +438,6 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_CB_VOL_LVL;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
 
 			//UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_CB_VOL_LVL;
 			//UART_FPGA_OBC_Tx_Buffer[1] = pus8_msg_unpacked->probe_ID;
@@ -451,8 +478,6 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_SWT_STEPS;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
 
 			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_STEPS;
 
@@ -474,8 +499,6 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_SWT_SWEEP_CNT;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
 
 			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_STEPS;
 
@@ -495,10 +518,8 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_0;
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_1;
 			msg[msg_cnt++] = FPGA_SET_SWT_SAMPLES_PER_STEP;
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_samples_per_step))[0]; // MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_samples_per_step))[1]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_samples_per_step))[2]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_samples_per_step))[3]; // LSB
+			write_be32(&msg[msg_cnt], pus8_msg_unpacked->N_samples_per_step);
+			msg_cnt += sizeof(pus8_msg_unpacked->N_samples_per_step);
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
 			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
@@ -518,8 +539,7 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_SWT_SAMPLES_PER_STEP;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
+
 
 			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_SAMPLES_PER_STEP;
 
@@ -539,10 +559,8 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_0;
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_1;
 			msg[msg_cnt++] = FPGA_SET_SWT_SAMPLE_SKIP;
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_skip))[0]; // MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_skip))[1]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_skip))[2];
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_skip))[3]; // LSB
+			write_be32(&msg[msg_cnt], pus8_msg_unpacked->N_skip);
+			msg_cnt += sizeof(pus8_msg_unpacked->N_skip);
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
 			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
@@ -562,10 +580,6 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_SWT_SAMPLE_SKIP;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
-
-			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_SAMPLE_SKIP;
 
 			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
 				HAL_GPIO_WritePin(GPIOB, LED4_Pin|LED3_Pin, GPIO_PIN_SET);
@@ -583,10 +597,8 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_0;
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_1;
 			msg[msg_cnt++] = FPGA_SET_SWT_SAMPLES_PER_POINT;
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_f))[0]; // MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_f))[1]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_f))[2]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_f))[3]; // LSB
+			write_be32(&msg[msg_cnt], pus8_msg_unpacked->N_f);
+			msg_cnt += sizeof(pus8_msg_unpacked->N_f);
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
 			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
@@ -606,8 +618,6 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_SWT_SAMPLES_PER_POINT;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
 
 			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_SAMPLES_PER_POINT;
 
@@ -627,10 +637,8 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_0;
 			msg[msg_cnt++] = FPGA_MSG_PREAMBLE_1;
 			msg[msg_cnt++] = FPGA_SET_SWT_NPOINTS;
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_points))[0]; // MSB
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_points))[1]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_points))[2]; 
-			msg[msg_cnt++] = ((uint8_t*)(&pus8_msg_unpacked->N_points))[3]; // LSB
+			write_be32(&msg[msg_cnt], pus8_msg_unpacked->N_points);
+			msg_cnt += sizeof(pus8_msg_unpacked->N_points);
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
 			if (HAL_UART_Transmit(&huart5, msg, msg_cnt, 100)!= HAL_OK) {
@@ -650,8 +658,7 @@ TM_Err_Codes PUS_8_perform_function(SPP_header_t* SPP_h, PUS_TC_header_t* PUS_TC
 			msg[msg_cnt++] = FPGA_GET_SWT_NPOINTS;
 			msg[msg_cnt++] = FPGA_MSG_POSTAMBLE;
 
-			memset(UART_FPGA_Rx_Buffer, 0, sizeof(UART_FPGA_Rx_Buffer));
-			memset(UART_FPGA_OBC_Tx_Buffer, 0, sizeof(UART_FPGA_OBC_Tx_Buffer));
+
 
 			UART_FPGA_OBC_Tx_Buffer[0] = FPGA_GET_SWT_NPOINTS;
 
